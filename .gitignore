@@ -16,3 +16,12 @@ ffplay*
 debug
 exp_out
 .gradio
+.env
+
+venv/
+dashboard/outputs/
+dashboard/audio/
+dashboard/cache/
+dashboard/uploads/
+dashboard/logs/
+dashboard/work/

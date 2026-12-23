@@ -1,0 +1,15 @@
+[Unit]
+Description=MuseTalk v1.5 dashboard (3-GPU lip-sync)
+After=network.target voxcpm-api.service
+
+[Service]
+Type=simple
+User=administrator
+WorkingDirectory=/nvme0n1-disk/nvme01/MuseTalk
+ExecStart=/usr/bin/bash /nvme0n1-disk/nvme01/MuseTalk/dashboard/start.sh
+Restart=always
+RestartSec=10
+SyslogIdentifier=musetalk-dashboard
+
+[Install]
+WantedBy=multi-user.target

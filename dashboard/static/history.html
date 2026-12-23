@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MuseTalk v1.5 — History</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><h1>MuseTalk <span>History</span></h1><p>Every video generated from this dashboard</p></div>
+    <nav><a href="/">Generate</a><a href="/history" class="active">History</a></nav>
+    <span class="badge" id="countBadge">-</span>
+  </header>
+
+  <div class="card hidden" id="playerCard">
+    <h2><span id="playerTitle"></span><button type="button" class="sm" onclick="closePlayer()">Close</button></h2>
+    <div class="player-stage" id="player"></div>
+  </div>
+
+  <div class="card">
+    <div class="filters">
+      <input type="text" id="q" placeholder="Search avatar, text, voice, language or job ID" oninput="changed()" />
+      <select id="status" onchange="changed()">
+        <option value="">All statuses</option><option value="completed">Completed</option>
+        <option value="failed">Failed</option><option value="active">In progress</option>
+      </select>
+      <select id="engine" onchange="changed()">
+        <option value="">All voices</option><option value="voxcpm">VoxCPM</option><option value="sarvam">Sarvam v3</option>
+        <option value="sarvam_v4">Sarvam v4 Flash</option><option value="upload">Uploaded audio</option>
+      </select>
+      <button type="button" onclick="load()">Refresh</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Created</th><th>Avatar</th><th>Voice</th><th>Script</th><th>Status</th><th>GPU</th><th>Length</th><th>Took</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <button type="button" class="sm" id="prev" onclick="page(-1)">Previous</button>
+      <span class="muted-note" id="pageInfo"></span>
+      <button type="button" class="sm" id="next" onclick="page(1)">Next</button>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/common.js"></script>
+<script>
+const PAGE = 50;
+let offset = 0, jobs = [], lastHtml = '', typing = null;
+const openRows = new Set();
+
+function changed() {
+  offset = 0;
+  clearTimeout(typing);
+  typing = setTimeout(load, 250);
+}
+
+function page(step) {
+  offset = Math.max(0, offset + step * PAGE);
+  load();
+}
+
+function row(j) {
+  const script = j.text || '';
+  const full = [script, j.spoken_text ? `Spoken: ${j.spoken_text}` : ''].filter(Boolean).join('\n\n');
+  const short = script.length > 90 ? `${script.slice(0, 90)}...` : script;
+  const scriptCell = !full ? '<span class="muted-note">-</span>'
+    : script.length > 90 || j.spoken_text
+      ? `<details data-id="${esc(j.job_id)}" ${openRows.has(j.job_id) ? 'open' : ''}><summary>${esc(short || 'Show')}</summary><pre class="full">${esc(full)}</pre></details>`
+      : esc(script);
+  const length = j.metrics?.duration_s ?? j.audio_seconds;
+  const button = (action, label, cls = '') => `<button type="button" class="sm ${cls}" data-action="${action}" data-id="${esc(j.job_id)}">${label}</button>`;
+  return `<tr>
+    <td>${esc(new Date(j.created_at).toLocaleString())}</td>
+    <td>${esc(j.source_name)}</td>
+    <td>${esc(voiceLabel(j))}</td>
+    <td class="text-cell">${scriptCell}</td>
+    <td><span class="badge ${statusClass(j)}">${esc(statusLabel(j))}</span>
+        ${j.error ? `<div class="err-text" title="${esc(j.error)}">${esc(j.error.split('\n')[0].slice(0, 90))}</div>` : ''}</td>
+    <td>${esc(j.gpu_id ?? '-')}</td>
+    <td>${esc(duration(length))}</td>
+    <td>${esc(duration(tookSeconds(j)))}</td>
+    <td class="actions">
+      ${j.output_url ? button('play', 'Play') + `<a class="btn" href="${esc(j.output_url)}" download="${esc(j.job_id)}.mp4">MP4</a>` : ''}
+      ${j.voice_url ? `<a class="btn" href="${esc(j.voice_url)}" target="_blank" rel="noopener">Audio</a>` : ''}
+      ${j.avatar_id ? `<a class="btn" href="/?reuse=${encodeURIComponent(j.job_id)}">Reuse</a>` : ''}
+      ${['completed', 'failed', 'waiting_gpu'].includes(j.status) ? button('delete', j.status === 'waiting_gpu' ? 'Cancel' : 'Delete', 'danger') : ''}
+    </td>
+  </tr>`;
+}
+
+async function load() {
+  const params = new URLSearchParams({ q: $('q').value, status: $('status').value, engine: $('engine').value, offset, limit: PAGE });
+  try {
+    const data = await api(`/api/jobs?${params}`);
+    jobs = data.jobs;
+    const html = jobs.map(row).join('') || '<tr><td colspan="9" class="muted-note">No matching videos.</td></tr>';
+    if (html !== lastHtml) $('rows').innerHTML = lastHtml = html;
+    $('countBadge').textContent = `${data.total} job${data.total === 1 ? '' : 's'}`;
+    $('pageInfo').textContent = data.total ? `${offset + 1}-${offset + jobs.length} of ${data.total}` : '';
+    $('prev').disabled = offset === 0;
+    $('next').disabled = offset + PAGE >= data.total;
+  } catch (e) {
+    $('countBadge').textContent = e.message;
+  }
+}
+
+function closePlayer() {
+  $('player').innerHTML = '';
+  $('playerCard').classList.add('hidden');
+}
+
+$('rows').addEventListener('click', async ev => {
+  const btn = ev.target.closest('[data-action]');
+  if (!btn) return;
+  const job = jobs.find(j => j.job_id === btn.dataset.id);
+  if (!job) return;
+  if (btn.dataset.action === 'play') {
+    $('playerTitle').textContent = `${job.source_name} · ${voiceLabel(job)}`;
+    $('player').innerHTML = `<video src="${esc(job.output_url)}" controls autoplay playsinline></video>`;
+    $('playerCard').classList.remove('hidden');
+    $('playerCard').scrollIntoView({ behavior: 'smooth' });
+  } else if (confirm('Delete this job and its video? This cannot be undone.')) {
+    await api(`/api/jobs/${job.job_id}`, { method: 'DELETE' }).catch(e => alert(e.message));
+    closePlayer();
+    load();
+  }
+});
+
+$('rows').addEventListener('toggle', ev => {
+  const id = ev.target.dataset?.id;
+  if (id) ev.target.open ? openRows.add(id) : openRows.delete(id);
+}, true);
+
+load();
+setInterval(() => { if (jobs.some(isActive)) load(); }, 3000);
+setInterval(load, 15000);
+</script>
+</body>
+</html>

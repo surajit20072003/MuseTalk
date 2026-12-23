@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MuseTalk v1.5 — Generate</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>MuseTalk <span>v1.5</span></h1>
+      <p>Saved avatar + text = lip-synced video, on whichever GPU is free</p>
+    </div>
+    <nav><a href="/" class="active">Generate</a><a href="/history">History</a></nav>
+    <div class="gpu-strip" id="gpuStrip"><div class="gpu-pill">Loading GPUs...</div></div>
+    <div class="actions-top">
+      <span class="badge" id="queueBadge">Queue 0</span>
+      <button class="sm danger" onclick="unloadGpus()">Unload idle GPUs</button>
+      <button class="sm" onclick="clearCache()">Clear avatar cache</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2><span>1. Avatar</span><span class="badge" id="avatarInfo">-</span></h2>
+        <label for="avatarSelect">Saved avatar (shared with HeyGem)</label>
+        <select id="avatarSelect" onchange="onAvatar()"></select>
+        <div class="preview-box" id="avatarPreview"></div>
+      </div>
+
+      <div class="card">
+        <h2>2. Voice</h2>
+        <div class="tabs two">
+          <button type="button" class="tab-btn active" id="tabText" onclick="setMode('text')">Text to speech</button>
+          <button type="button" class="tab-btn" id="tabUpload" onclick="setMode('upload')">Upload audio</button>
+        </div>
+
+        <div id="paneText">
+          <div class="row-2">
+            <div><label for="engine">Engine</label><select id="engine" onchange="onEngine()"></select></div>
+            <div><label for="language">Language</label><select id="language" onchange="updateVoiceControls()"></select></div>
+          </div>
+          <div id="sarvamBox"><label for="voice">Speaker</label><select id="voice"></select></div>
+          <div class="row-2" id="voxBox">
+            <div><label for="emotion">Emotion</label><select id="emotion"></select></div>
+            <div><label for="steps">Voice steps</label><input type="number" id="steps" value="16" min="1" max="100" /></div>
+          </div>
+          <div class="check-row" id="translateRow">
+            <input type="checkbox" id="translate" checked />
+            <label for="translate" style="margin:0; color:var(--text);">Translate my English text into this language</label>
+          </div>
+          <label for="text">Script <span id="charCount">(0 characters)</span></label>
+          <textarea id="text" maxlength="20000" oninput="countChars()" placeholder="Type what the avatar should say"></textarea>
+          <div class="warn-note hidden" id="longNote">VoxCPM reads the whole script in one pass; long scripts have not been quality-tested.</div>
+        </div>
+
+        <div id="paneUpload" class="hidden">
+          <label for="audioFile">Audio file (.wav .mp3 .m4a .ogg .flac .aac)</label>
+          <input type="file" id="audioFile" accept=".wav,.mp3,.m4a,.ogg,.flac,.aac" />
+        </div>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary>Render settings</summary>
+          <div class="row-3">
+            <div><label for="loopSeconds">Avatar loop (s)</label><input type="number" id="loopSeconds" value="60" min="1" max="60" /></div>
+            <div><label for="batchSize">Batch size</label><input type="number" id="batchSize" value="8" min="1" max="32" /></div>
+            <div><label for="parsingMode">Parsing mode</label>
+              <select id="parsingMode"><option value="jaw" selected>jaw</option><option value="raw">raw</option><option value="neck">neck</option></select></div>
+          </div>
+          <div class="row-3">
+            <div><label for="extraMargin">Chin margin (px)</label><input type="number" id="extraMargin" value="10" min="-20" max="60" /></div>
+            <div><label for="leftCheek">Left cheek</label><input type="number" id="leftCheek" value="90" min="20" max="160" /></div>
+            <div><label for="rightCheek">Right cheek</label><input type="number" id="rightCheek" value="90" min="20" max="160" /></div>
+          </div>
+          <div class="check-row">
+            <input type="checkbox" id="fp16" checked />
+            <label for="fp16" style="margin:0; color:var(--text);">Use FP16 (faster, less GPU memory)</label>
+          </div>
+        </details>
+        <button type="button" class="primary" id="generateBtn" onclick="generate()">Generate video</button>
+        <div class="muted-note" id="formMsg" style="margin-top:8px;"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h2><span>Output</span><span class="badge" id="jobBadge">Idle</span></h2>
+        <div class="player-stage" id="stage"><div class="empty-stage">Pick an avatar, type a script and click <strong>Generate video</strong>.</div></div>
+        <div class="progress-box hidden" id="progressBox">
+          <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
+            <strong id="progressStage"></strong><span id="progressPct"></span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" id="progressBar"></div></div>
+          <div class="muted-note" id="progressDetail" style="margin-top:6px; white-space:pre-wrap;"></div>
+        </div>
+        <div id="voiceBox" style="margin-top:12px;"></div>
+        <div class="metrics-grid" id="metrics"></div>
+      </div>
+      <div class="card">
+        <h2><span>Recent</span><a class="btn" href="/history">Full history</a></h2>
+        <div class="history-list" id="recent"><div class="muted-note">No videos yet.</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/common.js"></script>
+<script>
+const state = { avatars: [], catalogue: null, mode: 'text', jobId: null, shownVoice: null };
+
+function setMode(mode) {
+  state.mode = mode;
+  $('tabText').classList.toggle('active', mode === 'text');
+  $('tabUpload').classList.toggle('active', mode === 'upload');
+  $('paneText').classList.toggle('hidden', mode !== 'text');
+  $('paneUpload').classList.toggle('hidden', mode !== 'upload');
+}
+
+function fill(select, values, selected, label = v => v) {
+  select.innerHTML = '';
+  values.forEach(v => select.appendChild(new Option(label(v), v)));
+  if (values.includes(selected)) select.value = selected;
+}
+
+function onAvatar() {
+  const a = state.avatars.find(x => x.id === $('avatarSelect').value);
+  if (!a) return;
+  $('avatarInfo').textContent = `${a.width}x${a.height} · ${duration(a.duration)}`;
+  $('avatarPreview').innerHTML =
+    `<video src="/api/avatars/${esc(a.id)}/video" controls muted playsinline preload="metadata"></video>
+     <div class="muted-note" style="margin-top:6px;">Reference voice (used by VoxCPM)</div>
+     <audio src="/api/avatars/${esc(a.id)}/audio" controls preload="none"></audio>`;
+}
+
+const engineInfo = () => state.catalogue.engines.find(e => e.id === $('engine').value);
+
+function onEngine() {
+  const info = engineInfo();
+  fill($('language'), info.languages, $('language').value || 'english');
+  updateVoiceControls();
+}
+
+function updateVoiceControls() {
+  const engine = $('engine').value, lang = $('language').value, cat = state.catalogue;
+  $('voxBox').classList.toggle('hidden', engine !== 'voxcpm');
+  $('sarvamBox').classList.toggle('hidden', engine === 'voxcpm');
+  $('translateRow').classList.toggle('hidden', lang === 'english');
+  countChars();
+  const select = $('voice'), previous = select.value;
+  select.innerHTML = '';
+  if (engine === 'sarvam') {
+    fill(select, cat.sarvam.v3, cat.sarvam.v3.includes(previous) ? previous : 'ritu');
+  } else if (engine === 'sarvam_v4') {
+    // IDs are name_language_style: group by language, the chosen language first
+    const names = { en: 'English', hi: 'Hindi', enhi: 'English + Hindi', kn: 'Kannada', ta: 'Tamil', te: 'Telugu',
+                    bn: 'Bengali', mr: 'Marathi', gu: 'Gujarati', pa: 'Punjabi', as: 'Assamese' };
+    const codes = { english: 'en', hindi: 'hi', kannada: 'kn', tamil: 'ta', telugu: 'te', bengali: 'bn',
+                    marathi: 'mr', gujarati: 'gu', punjabi: 'pa' };
+    const groups = {};
+    cat.sarvam.v4.forEach(id => (groups[id.split('_')[1]] ||= []).push(id));
+    const fallback = cat.sarvam.v4_defaults[lang] || 'ritu_en_edtech';
+    const preferred = codes[lang] || fallback.split('_')[1];
+    Object.keys(groups).sort((a, b) => (b === preferred) - (a === preferred) || a.localeCompare(b)).forEach(code => {
+      const group = document.createElement('optgroup');
+      group.label = `${names[code] || code} (${groups[code].length})`;
+      groups[code].sort().forEach(id => group.appendChild(new Option(id, id)));
+      select.appendChild(group);
+    });
+    select.value = fallback;
+  }
+}
+
+function countChars() {
+  const n = $('text').value.length;
+  $('charCount').textContent = `(${n} characters${$('engine').value.startsWith('sarvam') ? ', billed by Sarvam' : ''})`;
+  $('longNote').classList.toggle('hidden', !($('engine').value === 'voxcpm' && n > 600));
+}
+
+async function generate() {
+  const btn = $('generateBtn');
+  btn.disabled = true;
+  $('formMsg').textContent = '';
+  try {
+    const body = {
+      avatar_id: $('avatarSelect').value,
+      batch_size: Number($('batchSize').value), loop_seconds: Number($('loopSeconds').value),
+      use_float16: $('fp16').checked, parsing_mode: $('parsingMode').value,
+      extra_margin: Number($('extraMargin').value),
+      left_cheek_width: Number($('leftCheek').value), right_cheek_width: Number($('rightCheek').value),
+    };
+    if (state.mode === 'upload') {
+      if (!$('audioFile').files.length) throw new Error('Choose an audio file first');
+      const form = new FormData();
+      form.append('file', $('audioFile').files[0]);
+      $('formMsg').textContent = 'Uploading...';
+      body.engine = 'upload';
+      body.upload_name = (await api('/api/upload', { method: 'POST', body: form })).name;
+    } else {
+      Object.assign(body, {
+        engine: $('engine').value, language: $('language').value, text: $('text').value,
+        voice: $('engine').value === 'voxcpm' ? '' : $('voice').value,
+        emotion: $('emotion').value, steps: Number($('steps').value), translate: $('translate').checked,
+      });
+    }
+    const job = await api('/api/generate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    state.jobId = job.job_id;
+    $('formMsg').textContent = 'Added to the queue.';
+    await refreshJobs();
+  } catch (e) {
+    $('formMsg').textContent = `Error: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function showJob(job) {
+  const badge = $('jobBadge');
+  if (!job) { badge.className = 'badge'; badge.textContent = 'Idle'; return; }
+  badge.className = `badge ${statusClass(job)}`;
+  badge.textContent = statusLabel(job).toUpperCase();
+
+  const showProgress = isActive(job) || job.status === 'failed';
+  $('progressBox').classList.toggle('hidden', !showProgress);
+  if (showProgress) {
+    $('progressStage').textContent = job.status === 'failed' ? 'Failed'
+      : `${String(job.stage || job.status).replaceAll('_', ' ')}${job.gpu_id === null || job.gpu_id === undefined ? '' : ` (GPU ${job.gpu_id})`}`;
+    $('progressPct').textContent = job.status === 'failed' ? '' : `${job.progress || 0}%`;
+    $('progressBar').style.width = job.status === 'failed' ? '100%' : `${job.progress || 0}%`;
+    $('progressDetail').textContent = job.status === 'failed' ? job.error : job.detail;
+  }
+
+  const stage = $('stage'), video = stage.querySelector('video');
+  if (job.output_url) {
+    if (!video || video.dataset.url !== job.output_url) {
+      stage.innerHTML = `<video data-url="${esc(job.output_url)}" src="${esc(job.output_url)}" controls autoplay playsinline></video>`;
+    }
+  } else if (video || stage.dataset.job !== job.job_id) {
+    stage.innerHTML = `<div class="empty-stage">${isActive(job) ? 'Working on it...' : 'No video for this job.'}</div>`;
+  }
+  stage.dataset.job = job.job_id;
+
+  const voiceKey = `${job.job_id}|${job.voice_url}|${job.output_url}`;
+  if (state.shownVoice !== voiceKey) {
+    state.shownVoice = voiceKey;
+    $('voiceBox').innerHTML =
+      `<div class="muted-note">${esc(job.source_name)} · ${esc(voiceLabel(job))}</div>
+       ${job.voice_url ? `<audio src="${esc(job.voice_url)}" controls preload="none" style="width:100%; margin-top:6px;"></audio>` : ''}
+       ${job.spoken_text ? `<pre class="full">Spoken text: ${esc(job.spoken_text)}</pre>` : ''}
+       ${job.output_url ? `<a class="btn" style="margin-top:8px;" href="${esc(job.output_url)}" download="${esc(job.job_id)}.mp4">Download MP4</a>` : ''}`;
+  }
+
+  const m = job.metrics;
+  $('metrics').innerHTML = m ? [
+    ['Voice step', duration(job.voice_s)], ['Avatar prep', `${duration(m.prep_s)} (${m.cache_hit ? 'cached' : 'new'})`],
+    ['Render', duration(m.infer_encode_s)], ['Speed', `${m.effective_fps} fps`],
+    ['Video length', duration(m.duration_s)], ['Total', duration(tookSeconds(job))],
+  ].map(([k, v]) => `<div class="metric"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('') : '';
+}
+
+async function refreshJobs() {
+  try {
+    const { jobs } = await api('/api/jobs?limit=8');
+    if (!state.jobId && jobs.length) state.jobId = jobs[0].job_id;
+    $('recent').innerHTML = jobs.length ? jobs.map(j =>
+      `<div class="job-item ${j.job_id === state.jobId ? 'selected' : ''}" data-id="${esc(j.job_id)}">
+         <div><div class="job-title">${esc(j.source_name)}</div><div class="job-sub">${esc(voiceLabel(j))}</div></div>
+         <span class="badge ${statusClass(j)}">${esc(statusLabel(j))}</span>
+       </div>`).join('') : '<div class="muted-note">No videos yet.</div>';
+    let job = jobs.find(j => j.job_id === state.jobId);
+    if (!job && state.jobId) job = await api(`/api/jobs/${state.jobId}`).catch(() => { state.jobId = null; });
+    showJob(job);
+  } catch (e) {}
+}
+
+$('recent').addEventListener('click', ev => {
+  const item = ev.target.closest('[data-id]');
+  if (item) { state.jobId = item.dataset.id; refreshJobs(); }
+});
+
+async function refreshGpus() {
+  try {
+    const data = await api('/api/gpus');
+    $('queueBadge').textContent = `Queue ${data.queued}`;
+    $('gpuStrip').innerHTML = data.gpus.map(g =>
+      `<div class="gpu-pill ${g.warm_worker ? 'warm' : ''}">
+         <div class="gpu-top"><span>GPU ${g.id} ${g.job_id ? '• BUSY' : g.warm_worker ? '• READY' : ''}</span>
+           <span style="color:var(--green)">${(g.free_mib / 1024).toFixed(1)} GB free</span></div>
+         <div class="bar-track"><div class="bar-fill" style="width:${Math.round(g.used_mib / g.total_mib * 100)}%"></div></div>
+       </div>`).join('') || '<div class="gpu-pill">No GPU data</div>';
+  } catch (e) {}
+}
+
+async function unloadGpus() {
+  const data = await api('/api/unload', { method: 'POST' }).catch(e => alert(e.message));
+  if (data) alert(data.unloaded_gpus.length ? `Unloaded GPU ${data.unloaded_gpus.join(', ')}` : 'No idle GPU worker to unload');
+  refreshGpus();
+}
+
+async function clearCache() {
+  if (!confirm('Delete the prepared avatar data? The next video for each avatar will be slower.')) return;
+  const data = await api('/api/cache/clear', { method: 'POST' }).catch(e => alert(e.message));
+  if (data) alert(`Cleared ${data.cleared} cached avatar(s).`);
+}
+
+async function init() {
+  const [avatarData, catalogue] = await Promise.all([api('/api/avatars'), api('/api/voices')]);
+  state.avatars = avatarData.avatars;
+  state.catalogue = catalogue;
+  const select = $('avatarSelect');
+  state.avatars.forEach(a => select.appendChild(new Option(a.name, a.id)));
+  const engines = catalogue.engines.filter(e => e.available);
+  engines.forEach(e => $('engine').appendChild(new Option(e.name, e.id)));
+  fill($('emotion'), catalogue.emotions, 'explain');
+  $('steps').value = catalogue.voxcpm_steps;
+  onEngine();
+
+  const params = new URLSearchParams(location.search);
+  const reuseId = params.get('reuse');
+  if (reuseId) {
+    const job = await api(`/api/jobs/${encodeURIComponent(reuseId)}`).catch(() => null);
+    if (job) applyJob(job);
+  }
+  state.jobId = params.get('job');
+  onAvatar();
+  refreshJobs();
+}
+
+// Fill the form from an earlier job ("Reuse" on the History page).
+function applyJob(job) {
+  if (state.avatars.some(a => a.id === job.avatar_id)) $('avatarSelect').value = job.avatar_id;
+  if (job.engine && job.engine !== 'upload') {
+    $('engine').value = job.engine;
+    onEngine();
+    $('language').value = job.language;
+    updateVoiceControls();
+    if (job.voice) $('voice').value = job.voice;
+    if (job.emotion) $('emotion').value = job.emotion;
+    if (job.steps) $('steps').value = job.steps;
+    $('translate').checked = job.translate;
+    $('text').value = job.text || '';
+    countChars();
+  }
+  const p = job.params || {};
+  if (p.batch_size) $('batchSize').value = p.batch_size;
+  if (p.max_frames) $('loopSeconds').value = Math.min(60, Math.max(1, Math.round(p.max_frames / 25)));
+}
+
+init().catch(e => { $('formMsg').textContent = `Error: ${e.message}`; });
+refreshGpus();
+setInterval(refreshJobs, 2000);
+setInterval(refreshGpus, 4000);
+</script>
+</body>
+</html>
